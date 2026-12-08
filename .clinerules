@@ -1,0 +1,21 @@
+# AMTIS Firmware Engineering Rules (ERIS v6.0)
+
+## 1. Grounding & Contracts
+- Read `docs/ERIS_v6.0.md`, `docs/hw_m10_valset_ref.md`, and `docs/esp32s3_sdk_api_sheet.md` before planning or writing ESP32-S3 HAL/task code.
+- Never guess hardware registers or Arduino-ESP32 / ESP-IDF method signatures: consult `docs/esp32s3_sdk_api_sheet.md` first, or use `@scout` / `python scripts/sdk_grep.py <pattern> <subdir>` for a bounded lookup.
+- NO TFT / display code or libraries (`LovyanGFX`, `Adafruit_GFX`, `TFT_eSPI`) anywhere in this repository.
+
+## 2. Hard Real-Time Embedded Standards (C++17 / ESP32-S3)
+- **Zero Dynamic Allocation in Real-Time Paths:** Never use `malloc`, `calloc`, `new`, `std::vector`, or Arduino `String` inside ISRs or Core 1 tasks (`Task_GNSS_Rx`, `Task_Storage`). Use static FreeRTOS allocation (`xTaskCreateStaticPinnedToCore`, `xQueueCreateStatic`).
+- **32-Byte Sector-Aligned Structs:** Keep `FileHeaderV2` (`<4sBB6sIQIbbH`), `TelemetryRecordV2` (`<QiiiHHHHBBH`), and `DiagRecordV2` (`<QbBHHHHHIb3sBBH`) strictly 32 bytes (`static_assert(sizeof(...) == 32)`).
+- **Strict SPSC Separation:** Core 1 `Task_GNSS_Rx` is the SOLE producer to the 32 KB SPSC ring buffer. Core 0 `Task_Diag_LED` posts `DiagRecordV2` exclusively to a separate static FreeRTOS `DiagMailbox` queue (depth 4) drained by `Task_Storage`.
+- **Saturating Clamps:** Clamp `hacc_cm`, `speed_cms`, `heading_cdeg`, and `pdop_c` before casting to `uint16_t` to prevent modulo wrap-around.
+- **Packet Discriminator:** Bit 7 (`0x80`) of Byte 28 (`0` = 10 Hz `TelemetryRecordV2`, `1` = 1-minute `DiagRecordV2`).
+- **Core 0 Thermal Sampling:** Call temperature sensor reads on Core 0 only (with auto-ranging above 75 C up to 125 C), never on Core 1.
+- **Security:** Never call `setInsecure()` on TLS clients. Pin BOTH `ISRG Root X1` and `ISRG Root X2` (`kRootCaPem`), use `esp_fill_random()` TRNG nonces, and sign per-device HMAC-SHA256 requests with timestamp + fixed `Content-Length`.
+
+## 3. Context Hygiene & Anti-Overflow Rules
+- **STRICTLY BANNED COMMANDS:** Never run raw recursive scans (`Select-String -Recurse`, `Get-ChildItem -Recurse`, `grep -r`, `rg`) over `.pio/`, `.pio-core/`, `%USERPROFILE%\.platformio\`, or `framework-arduinoespressif32`. Never run unbounded `pio.exe run` or `pio.exe test` directly to stdout.
+- **Mandatory Bounded Build Wrapper:** Run ALL builds and tests exclusively via `python scripts/pio_build.py <env> [--test]` (`native_test --test`, `esp32s3_test_littlefs`, `esp32s3_wifi_cloud`). Full logs are written to `.pio/logs/<env>.log`; read specific lines with `@scout` only if needed.
+- **Bounded SDK Header Grep:** When an API signature is missing from `docs/esp32s3_sdk_api_sheet.md`, use `python scripts/sdk_grep.py <regex> <subdir_or_file>` (capped at 30 matches / 3 KB) or delegate to `@scout`.
+- **Early Session Handoff:** Write `.kilo/HANDOFF.md` (`<= 60` lines) at `~60%` context (`~95K` tokens) or every micro-session boundary and start a fresh New Task.

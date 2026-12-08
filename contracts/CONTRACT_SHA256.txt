@@ -1,0 +1,2 @@
+9c099df9a94d9d20a470a0f0812036986e166ede3a464ce0d2ca09f63ec52a11  contracts/telemetry_v2_vectors.json
+82bba8c9b572ce844e6ddf4083485bb915eddbf0e9b2f171826e216357c92815  contracts/api_ingestion_contract.md

@@ -1,0 +1,17 @@
+#ifndef AMTIS_CONFIG_LOCAL_H
+#define AMTIS_CONFIG_LOCAL_H
+
+// Copy to include/config_local.h for local bench builds only.
+// NVS values set via Bench CLI (SET_WIFI, SET_SERVER, SET_PSK, SET_HOME)
+// override these compile-time defaults at runtime.
+
+#define AMTIS_LOCAL_WIFI_SSID "REPLACE_WITH_BENCH_SSID"
+#define AMTIS_LOCAL_WIFI_PSK "REPLACE_WITH_BENCH_PSK"
+#define AMTIS_LOCAL_SERVER_URL "https://amtis.example.com"
+#define AMTIS_LOCAL_DEVICE_KEY_HEX                                                     \
+    "0000000000000000000000000000000000000000000000000000000000000000"
+#define AMTIS_LOCAL_HOME_LAT_E7 0
+#define AMTIS_LOCAL_HOME_LON_E7 0
+#define AMTIS_LOCAL_HOME_RADIUS_M 30
+
+#endif  // AMTIS_CONFIG_LOCAL_H

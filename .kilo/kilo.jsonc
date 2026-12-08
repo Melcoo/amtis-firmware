@@ -1,0 +1,18 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "shared_agent_board": false,
+  "permission": {
+    "bash": {
+      "pio test *": "allow",
+      "pio run *": "allow",
+      "*pio.exe *": "allow",
+      "cppcheck *": "allow",
+      "python scripts/pio_build.py *": "allow",
+      "python scripts/sdk_grep.py *": "allow",
+      "python *": "allow",
+      "git status": "allow",
+      "git diff *": "allow",
+      "git log *": "allow"
+    }
+  }
+}

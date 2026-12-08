@@ -1,0 +1,298 @@
+{
+  "version": 2,
+  "crc16_ccitt_false": [
+    {
+      "name": "empty",
+      "input_hex": "",
+      "expected": 65535
+    },
+    {
+      "name": "check_123456789",
+      "input_ascii": "123456789",
+      "expected": 10673
+    },
+    {
+      "name": "zeros_30",
+      "input_hex": "000000000000000000000000000000000000000000000000000000000000",
+      "expected": 10821
+    },
+    {
+      "name": "ff_30",
+      "input_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expected": 24509
+    }
+  ],
+  "file_header_v2": {
+    "name": "part_header_timisoara",
+    "magic": "AMTS",
+    "schema_ver": 2,
+    "record_size": 32,
+    "device_mac_hex": "90da724ae310",
+    "boot_count": 7,
+    "start_unix_ms": 1767225600000,
+    "fw_git_hash": 3849909462,
+    "boot_temp_c": 34,
+    "max_temp_c": 0,
+    "raw_hex": "414d5453022090da724ae3100700000000a8da769b010000d6f478e522005d52",
+    "crc16_hex": "5d52"
+  },
+  "telemetry_record_v2": [
+    {
+      "name": "timisoara_nominal_3d",
+      "inputs": {
+        "unix_ms": 1767225600000,
+        "lat_e7": 457489000,
+        "lon_e7": 212087000,
+        "alt_mm": 85000,
+        "gSpeed_mms": 12340,
+        "headMot_e5": 9000000,
+        "hAcc_mm": 1500,
+        "pDOP_c": 123,
+        "fixType": 3,
+        "gnssFixOK": 1,
+        "diffSoln": 0,
+        "headVehValid": 1,
+        "sats": 12
+      },
+      "expected": {
+        "speed_cms": 1234,
+        "heading_cdeg": 9000,
+        "hacc_cm": 150,
+        "pdop_c": 123,
+        "fix_flags": 29
+      },
+      "raw_hex": "00a8da769b01000068ba441bd830a40c084c0100d204282396007b001d0c4977",
+      "crc16_hex": "4977"
+    },
+    {
+      "name": "negative_altitude_and_high_heading",
+      "inputs": {
+        "unix_ms": 1767225600100,
+        "lat_e7": 457000000,
+        "lon_e7": 212000000,
+        "alt_mm": -15000,
+        "gSpeed_mms": 5000,
+        "headMot_e5": 35999000,
+        "hAcc_mm": 2500,
+        "pDOP_c": 150,
+        "fixType": 3,
+        "gnssFixOK": 1,
+        "diffSoln": 1,
+        "headVehValid": 1,
+        "sats": 11
+      },
+      "expected": {
+        "speed_cms": 500,
+        "heading_cdeg": 35999,
+        "hacc_cm": 250,
+        "pdop_c": 150,
+        "fix_flags": 31
+      },
+      "raw_hex": "64a8da769b01000040443d1b00dda20c68c5fffff4019f8cfa0096001f0b7382",
+      "crc16_hex": "7382"
+    },
+    {
+      "name": "saturation_and_heading_wrap_negative",
+      "inputs": {
+        "unix_ms": 1767225600200,
+        "lat_e7": 0,
+        "lon_e7": 0,
+        "alt_mm": 0,
+        "gSpeed_mms": -12345,
+        "headMot_e5": -1000000,
+        "hAcc_mm": 4294967295,
+        "pDOP_c": 70000,
+        "fixType": 2,
+        "gnssFixOK": 1,
+        "diffSoln": 0,
+        "headVehValid": 0,
+        "sats": 5
+      },
+      "expected": {
+        "speed_cms": 0,
+        "heading_cdeg": 35000,
+        "hacc_cm": 65535,
+        "pdop_c": 65535,
+        "fix_flags": 17
+      },
+      "raw_hex": "c8a8da769b0100000000000000000000000000000000b888ffffffff110599b2",
+      "crc16_hex": "99b2"
+    },
+    {
+      "name": "invalid_no_fix",
+      "inputs": {
+        "unix_ms": 1767225600300,
+        "lat_e7": 0,
+        "lon_e7": 0,
+        "alt_mm": 0,
+        "gSpeed_mms": 0,
+        "headMot_e5": 0,
+        "hAcc_mm": 0,
+        "pDOP_c": 0,
+        "fixType": 0,
+        "gnssFixOK": 0,
+        "diffSoln": 0,
+        "headVehValid": 0,
+        "sats": 0
+      },
+      "expected": {
+        "speed_cms": 0,
+        "heading_cdeg": 0,
+        "hacc_cm": 0,
+        "pdop_c": 0,
+        "fix_flags": 0
+      },
+      "raw_hex": "2ca9da769b01000000000000000000000000000000000000000000000000a08a",
+      "crc16_hex": "a08a"
+    }
+  ],
+  "diag_record_v2": [
+    {
+      "name": "cold_boot_healthy",
+      "unix_ms": 1767225600000,
+      "mcu_temp_c": 42,
+      "reset_reason": 1,
+      "free_sram_kb": 200,
+      "rb_high_water": 512,
+      "storage_max_write_ms": 12,
+      "uart_rx_drops": 0,
+      "storage_write_errors": 0,
+      "uptime_sec": 120,
+      "housing_temp_c": 35,
+      "reserved_debug_hex": "000000",
+      "record_type": 128,
+      "reserved_flags": 0,
+      "raw_hex": "00a8da769b0100002a01c80000020c0000000000780000002300000080004db0",
+      "crc16_hex": "4db0"
+    },
+    {
+      "name": "hot_boot_brownout",
+      "unix_ms": 1767225660000,
+      "mcu_temp_c": 81,
+      "reset_reason": 9,
+      "free_sram_kb": 180,
+      "rb_high_water": 600,
+      "storage_max_write_ms": 45,
+      "uart_rx_drops": 3,
+      "storage_write_errors": 1,
+      "uptime_sec": 3600,
+      "housing_temp_c": -128,
+      "reserved_debug_hex": "000000",
+      "record_type": 129,
+      "reserved_flags": 0,
+      "raw_hex": "6092db769b0100005109b40058022d0003000100100e0000800000008100ca6e",
+      "crc16_hex": "ca6e"
+    }
+  ],
+  "hmac_sha256_vectors": [
+    {
+      "name": "telemetry_upload",
+      "method": "POST",
+      "path": "/api/v1/telemetry/upload",
+      "device_id": "90:DA:72:4A:E3:10",
+      "timestamp": "1767225600",
+      "nonce_hex": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "body_hex": "414d5453022090da724ae3100700000000a8da769b010000d6f478e522005d52",
+      "content_length": 32,
+      "sha256_hex": "e22731d6eb427ef6dbd567ddbd974a0ba187a84c21ecfd5e1060d0cda8b10b36",
+      "canonical": "POST\n/api/v1/telemetry/upload\n90:DA:72:4A:E3:10\n1767225600\na1b2c3d4e5f60718293a4b5c6d7e8f90\n32\ne22731d6eb427ef6dbd567ddbd974a0ba187a84c21ecfd5e1060d0cda8b10b36",
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "hmac_sha256_hex": "055d3217d79fa7db171d147b8bbac6e11ca8dedbde1e752c22a10ec2d803da9b"
+    },
+    {
+      "name": "health_upload",
+      "method": "POST",
+      "path": "/api/v1/devices/health",
+      "device_id": "90:DA:72:4A:E3:10",
+      "timestamp": "1767225600",
+      "nonce_hex": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "body_hex": "7b226465766963655f6964223a2239303a44413a37323a34413a45333a3130222c22757074696d655f736563223a333630302c2272657365745f726561736f6e223a312c2266736d5f7374617465223a22484f4d455f53594e43222c22667265655f7372616d5f6b62223a3230302c2272696e675f686967685f7761746572223a3531322c2273746f726167655f6d61785f77726974655f6d73223a31322c22756172745f72785f64726f7073223a302c2273746f726167655f77726974655f6572726f7273223a302c22727373695f64626d223a2d35372c226d63755f74656d705f63223a34322c22686f7573696e675f74656d705f63223a33357d",
+      "content_length": 253,
+      "sha256_hex": "eb0d043b75d9b2e074a36f6429f74089a23e10a9745cddab6596f143e33ed1cb",
+      "canonical": "POST\n/api/v1/devices/health\n90:DA:72:4A:E3:10\n1767225600\n0f1e2d3c4b5a69788796a5b4c3d2e1f0\n253\neb0d043b75d9b2e074a36f6429f74089a23e10a9745cddab6596f143e33ed1cb",
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "hmac_sha256_hex": "a03d62f8350fecc9a162a8649b38ce17ef5a66f121c25e9ea89b3a6a9f136289"
+    }
+  ],
+  "ubx_vectors": [
+    {
+      "name": "cfg_valset_m10",
+      "frame_hex": "b562068a2c000003000021001120040100213064000200213001000100524000c201000100741001020074100007009120013a6a",
+      "payload_hex": "0003000021001120040100213064000200213001000100524000c20100010074100102007410000700912001",
+      "ck_a": 58,
+      "ck_b": 106,
+      "keys": [
+        {
+          "key": 537985057,
+          "size": 1,
+          "value": 4
+        },
+        {
+          "key": 807469057,
+          "size": 2,
+          "value": 100
+        },
+        {
+          "key": 807469058,
+          "size": 2,
+          "value": 1
+        },
+        {
+          "key": 1079115777,
+          "size": 4,
+          "value": 115200
+        },
+        {
+          "key": 276037633,
+          "size": 1,
+          "value": 1
+        },
+        {
+          "key": 276037634,
+          "size": 1,
+          "value": 0
+        },
+        {
+          "key": 546373639,
+          "size": 1,
+          "value": 1
+        }
+      ]
+    },
+    {
+      "name": "nav_pvt_timisoara_nominal",
+      "frame_hex": "b56201075c00e8030000ea0701010000000700000000000000000321000cd830a40c68ba441b084c0100084c0100dc05000000000000000000000000000000000000343000004054890000000000000000007b000000000000000000000000000000396e",
+      "payload_hex": "e8030000ea0701010000000700000000000000000321000cd830a40c68ba441b084c0100084c0100dc05000000000000000000000000000000000000343000004054890000000000000000007b000000000000000000000000000000",
+      "ck_a": 57,
+      "ck_b": 110,
+      "decoded": {
+        "itow": 1000,
+        "year": 2026,
+        "month": 1,
+        "day": 1,
+        "hour": 0,
+        "minute": 0,
+        "second": 0,
+        "valid": 7,
+        "nano": 0,
+        "fix_type": 3,
+        "flags": 33,
+        "num_sv": 12,
+        "lon_e7": 212087000,
+        "lat_e7": 457489000,
+        "height_mm": 85000,
+        "hmsl_mm": 85000,
+        "h_acc_mm": 1500,
+        "v_acc_mm": 0,
+        "vel_n_mms": 0,
+        "vel_e_mms": 0,
+        "vel_d_mms": 0,
+        "g_speed_mms": 12340,
+        "head_mot_e5": 9000000,
+        "s_acc_mm": 0,
+        "head_acc_e5": 0,
+        "pdop_c": 123
+      }
+    }
+  ]
+}
