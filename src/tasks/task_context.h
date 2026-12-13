@@ -49,6 +49,7 @@ struct RuntimeSettings {
     int32_t home_lon_e7;
     uint32_t home_radius_m;
     uint8_t led_gpio;
+    uint8_t gnss_rate_hz;
     bool have_wifi;
     bool have_device_key;
     uint8_t reset_reason;

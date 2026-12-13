@@ -10,6 +10,7 @@
 
 #include "core/amtis_fsm.h"
 #include "core/diagnostics.h"
+#include "core/ubx_protocol.h"
 #include "hal/esp_breadcrumb.h"
 
 namespace amtis {
@@ -312,6 +313,17 @@ void set_led(AmtisRuntime& rt, uint32_t gpio) noexcept {
                   ok ? "saved" : "nvs-error");
 }
 
+void set_rate(AmtisRuntime& rt, uint32_t hz) noexcept {
+    if (hz > 10u || gnss_rate_hz_to_meas_ms(static_cast<uint8_t>(hz)) == 0u) {
+        Serial.println("ERR SET_RATE <1|2|5|10>");
+        return;
+    }
+    const bool ok = rt.nvs.set_u32("gnss_rate", hz) && rt.nvs.commit();
+    settings().gnss_rate_hz = static_cast<uint8_t>(hz);
+    Serial.printf("SET_RATE %uHz %s (reboot to apply)\n",
+                  static_cast<unsigned>(hz), ok ? "saved" : "nvs-error");
+}
+
 void test_led(AmtisRuntime& rt) noexcept {
     const IStatusLed::LedState old = fsm_to_led(rt.fsm.state());
     const IStatusLed::LedState seq[] = {
@@ -333,11 +345,12 @@ void print_status(AmtisRuntime& rt) noexcept {
     uint32_t updated = 0u;
     const bool have = rt.fixes.read(rec, updated);
     const uint32_t heap = esp_get_free_heap_size() / 1024u;
-    Serial.printf("STATE %s fix=%d lat=%ld lon=%ld sats=%u temp=%dC ring=%u/%u heap=%uKB\n",
+    Serial.printf("STATE %s fix=%d lat=%ld lon=%ld sats=%u rate=%uHz temp=%dC ring=%u/%u heap=%uKB\n",
                   fsm_state_to_str(rt.fsm.state()), have ? 1 : 0,
                   have ? static_cast<long>(rec.lat_e7) : 0L,
                   have ? static_cast<long>(rec.lon_e7) : 0L,
                   have ? static_cast<unsigned>(rec.sats) : 0u,
+                  static_cast<unsigned>(settings().gnss_rate_hz),
                   static_cast<int>(rt.current_temp_c.load()),
                   static_cast<unsigned>(rt.ring.size_approx()),
                   static_cast<unsigned>(SpscRingBuffer::kCapacity),
@@ -415,11 +428,18 @@ void process_line(AmtisRuntime& rt, char* line) noexcept {
             return;
         }
         set_home(rt, lat, lon, radius);
+    } else if (std::strcmp(tok[0], "SET_RATE") == 0 && n >= 2u) {
+        uint32_t hz = 0u;
+        if (parse_u32(tok[1], hz)) {
+            set_rate(rt, hz);
+        } else {
+            Serial.println("ERR SET_RATE <1|2|5|10>");
+        }
     } else if (std::strcmp(tok[0], "FORCE_SYNC") == 0) {
         rt.fsm.request_force_sync();
         Serial.println("FORCE_SYNC requested");
     } else {
-        Serial.println("CMDS: STATUS DIAG LS LED TEST_LED SET_WIFI SET_SERVER SET_PSK SET_HOME FORCE_SYNC");
+        Serial.println("CMDS: STATUS DIAG LS LED TEST_LED SET_WIFI SET_SERVER SET_PSK SET_HOME SET_RATE FORCE_SYNC");
     }
 }
 

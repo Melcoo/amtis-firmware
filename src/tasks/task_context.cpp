@@ -7,6 +7,7 @@
 #include <esp_task_wdt.h>
 
 #include "certs/root_ca.h"
+#include "core/ubx_protocol.h"
 
 #if defined(__has_include)
 #if __has_include("config_local.h")
@@ -35,6 +36,9 @@
 #endif
 #ifndef AMTIS_LOCAL_HOME_RADIUS_M
 #define AMTIS_LOCAL_HOME_RADIUS_M 150
+#endif
+#ifndef AMTIS_GNSS_MEAS_RATE_MS
+#define AMTIS_GNSS_MEAS_RATE_MS 100
 #endif
 
 namespace amtis {
@@ -172,6 +176,11 @@ void settings_apply_defaults() noexcept {
     s.home_lon_e7 = static_cast<int32_t>(AMTIS_LOCAL_HOME_LON_E7);
     s.home_radius_m = static_cast<uint32_t>(AMTIS_LOCAL_HOME_RADIUS_M);
     s.led_gpio = kDefaultLedGpio;
+    {
+        const uint8_t default_hz =
+            gnss_meas_ms_to_rate_hz(static_cast<uint16_t>(AMTIS_GNSS_MEAS_RATE_MS));
+        s.gnss_rate_hz = (default_hz != 0u) ? default_hz : 5u;
+    }
     s.reset_reason = static_cast<uint8_t>(ResetReason::UNKNOWN);
     s.boot_count = 1u;
     s.fw_git_hash = 0u;
@@ -219,6 +228,11 @@ bool settings_load(INvsStore& nvs) noexcept {
     }
     if (nvs.get_u32("led_gpio", v) && safe_led_gpio(v)) {
         s.led_gpio = static_cast<uint8_t>(v);
+        any = true;
+    }
+    if (nvs.get_u32("gnss_rate", v) && v <= 10u &&
+        gnss_rate_hz_to_meas_ms(static_cast<uint8_t>(v)) != 0u) {
+        s.gnss_rate_hz = static_cast<uint8_t>(v);
         any = true;
     }
     return any;

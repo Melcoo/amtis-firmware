@@ -57,10 +57,10 @@ bool ubx_utc_to_unix_ms(uint16_t y, uint8_t m, uint8_t d, uint8_t hh, uint8_t mm
     return true;
 }
 
-size_t build_m10_valset_frame(uint8_t* out, size_t cap) noexcept {
+size_t build_m10_valset_frame(uint8_t* out, size_t cap, uint16_t meas_rate_ms) noexcept {
     static constexpr size_t kFrameLen = 52;
     static constexpr size_t kPayloadLen = 44;
-    if (out == nullptr || cap < kFrameLen) {
+    if (out == nullptr || cap < kFrameLen || gnss_meas_ms_to_rate_hz(meas_rate_ms) == 0u) {
         return 0;
     }
 
@@ -69,9 +69,9 @@ size_t build_m10_valset_frame(uint8_t* out, size_t cap) noexcept {
         uint8_t size;
         uint32_t value;
     };
-    static constexpr Entry kEntries[7] = {
+    const Entry entries[7] = {
         {0x20110021u, 1u, 4u},
-        {0x30210001u, 2u, 100u},
+        {0x30210001u, 2u, static_cast<uint32_t>(meas_rate_ms)},
         {0x30210002u, 2u, 1u},
         {0x40520001u, 4u, 115200u},
         {0x10740001u, 1u, 1u},
@@ -91,7 +91,7 @@ size_t build_m10_valset_frame(uint8_t* out, size_t cap) noexcept {
     out[9] = 0x00u;
 
     size_t p = 10;
-    for (const Entry& e : kEntries) {
+    for (const Entry& e : entries) {
         out[p++] = static_cast<uint8_t>(e.key & 0xFFu);
         out[p++] = static_cast<uint8_t>((e.key >> 8) & 0xFFu);
         out[p++] = static_cast<uint8_t>((e.key >> 16) & 0xFFu);

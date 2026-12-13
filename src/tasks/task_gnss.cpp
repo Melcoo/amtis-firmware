@@ -38,7 +38,8 @@ void on_ack(void* ctx, uint8_t cls, uint8_t id, bool acked) {
     }
 }
 
-void configure_gnss(AmtisRuntime& rt, UbxParser& parser, uint8_t* frame, size_t frame_len) {
+void configure_gnss(AmtisRuntime& rt, UbxParser& parser, uint8_t* frame, size_t frame_len,
+                    uint8_t rate_hz) {
     static constexpr uint32_t kProbeBauds[] = {pins::GNSS_UART_BAUD, 38400u, 9600u};
     uint32_t total_rx = 0u;
 
@@ -73,13 +74,16 @@ void configure_gnss(AmtisRuntime& rt, UbxParser& parser, uint8_t* frame, size_t 
             vTaskDelay(pdMS_TO_TICKS(10));
         }
         if (g_cfg_ack.load() == 1u) {
-            Serial.printf("GNSS cfg ACK (from %lu baud, rx=%lu)\n",
+            Serial.printf("GNSS cfg ACK (%uHz, from %lu baud, rx=%lu)\n",
+                          static_cast<unsigned>(rate_hz),
                           static_cast<unsigned long>(probe),
                           static_cast<unsigned long>(total_rx));
             return;
         }
     }
-    Serial.printf("GNSS cfg no-ACK (rx=%lu)\n", static_cast<unsigned long>(total_rx));
+    Serial.printf("GNSS cfg no-ACK (%uHz, rx=%lu)\n",
+                  static_cast<unsigned>(rate_hz),
+                  static_cast<unsigned long>(total_rx));
 }
 
 } // namespace
@@ -103,10 +107,13 @@ void task_gnss_rx_entry(void* arg) noexcept {
     callbacks.ctx = nullptr;
     static UbxParser parser(callbacks);
 
+    const uint16_t raw_ms = gnss_rate_hz_to_meas_ms(settings().gnss_rate_hz);
+    const uint16_t meas_ms = (raw_ms != 0u) ? raw_ms : 200u;
+    const uint8_t rate_hz = gnss_meas_ms_to_rate_hz(meas_ms);
     uint8_t frame[64];
-    const size_t frame_len = build_m10_valset_frame(frame, sizeof(frame));
+    const size_t frame_len = build_m10_valset_frame(frame, sizeof(frame), meas_ms);
     if (uart_ready && frame_len > 0u) {
-        configure_gnss(rt, parser, frame, frame_len);
+        configure_gnss(rt, parser, frame, frame_len, rate_hz);
     }
 
     for (;;) {

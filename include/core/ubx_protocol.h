@@ -12,7 +12,37 @@ int64_t days_from_civil(int32_t y, uint8_t m, uint8_t d) noexcept;
 bool ubx_utc_to_unix_ms(uint16_t y, uint8_t m, uint8_t d, uint8_t hh, uint8_t mm,
                         uint8_t ss, int32_t nano, uint64_t& out_ms) noexcept;
 
-size_t build_m10_valset_frame(uint8_t* out, size_t cap) noexcept;
+constexpr uint16_t gnss_rate_hz_to_meas_ms(uint8_t hz) noexcept {
+    switch (hz) {
+    case 1u:
+        return 1000u;
+    case 2u:
+        return 500u;
+    case 5u:
+        return 200u;
+    case 10u:
+        return 100u;
+    default:
+        return 0u;
+    }
+}
+
+constexpr uint8_t gnss_meas_ms_to_rate_hz(uint16_t ms) noexcept {
+    switch (ms) {
+    case 100u:
+        return 10u;
+    case 200u:
+        return 5u;
+    case 500u:
+        return 2u;
+    case 1000u:
+        return 1u;
+    default:
+        return 0u;
+    }
+}
+
+size_t build_m10_valset_frame(uint8_t* out, size_t cap, uint16_t meas_rate_ms = 100u) noexcept;
 
 enum class UbxAckState : uint8_t {
     NONE = 0,

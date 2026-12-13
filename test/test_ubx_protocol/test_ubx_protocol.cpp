@@ -329,6 +329,63 @@ void test_utc_nano_negative_borrow() {
     TEST_ASSERT_FALSE(utc_ms(2026, 1, 1, 24, 0, 0, 0, ms));
 }
 
+void verify_fletcher_checksum(const uint8_t* frame, size_t len) {
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(8u, static_cast<uint32_t>(len));
+    uint8_t a = 0u;
+    uint8_t b = 0u;
+    for (size_t i = 2u; i + 2u < len; ++i) {
+        a = static_cast<uint8_t>(a + frame[i]);
+        b = static_cast<uint8_t>(b + a);
+    }
+    TEST_ASSERT_EQUAL_UINT8(a, frame[len - 2u]);
+    TEST_ASSERT_EQUAL_UINT8(b, frame[len - 1u]);
+}
+
+void test_build_m10_valset_rate_variants() {
+    uint8_t out_5hz[64] = {};
+    TEST_ASSERT_EQUAL_UINT32(52u, static_cast<uint32_t>(
+                                       amtis::build_m10_valset_frame(out_5hz, sizeof(out_5hz), 200u)));
+    TEST_ASSERT_EQUAL_UINT8(0xC8u, out_5hz[19]); // 200 LE low byte
+    TEST_ASSERT_EQUAL_UINT8(0x00u, out_5hz[20]);
+    verify_fletcher_checksum(out_5hz, 52u);
+
+    uint8_t out_2hz[64] = {};
+    TEST_ASSERT_EQUAL_UINT32(52u, static_cast<uint32_t>(
+                                       amtis::build_m10_valset_frame(out_2hz, sizeof(out_2hz), 500u)));
+    TEST_ASSERT_EQUAL_UINT8(0xF4u, out_2hz[19]); // 500 = 0x01F4 LE
+    TEST_ASSERT_EQUAL_UINT8(0x01u, out_2hz[20]);
+    verify_fletcher_checksum(out_2hz, 52u);
+
+    uint8_t out_1hz[64] = {};
+    TEST_ASSERT_EQUAL_UINT32(52u, static_cast<uint32_t>(
+                                       amtis::build_m10_valset_frame(out_1hz, sizeof(out_1hz), 1000u)));
+    TEST_ASSERT_EQUAL_UINT8(0xE8u, out_1hz[19]); // 1000 = 0x03E8 LE
+    TEST_ASSERT_EQUAL_UINT8(0x03u, out_1hz[20]);
+    verify_fletcher_checksum(out_1hz, 52u);
+
+    uint8_t out_bad[64] = {};
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<uint32_t>(
+                                      amtis::build_m10_valset_frame(out_bad, sizeof(out_bad), 0u)));
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<uint32_t>(
+                                      amtis::build_m10_valset_frame(out_bad, sizeof(out_bad), 250u)));
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<uint32_t>(
+                                      amtis::build_m10_valset_frame(out_bad, sizeof(out_bad), 50u)));
+}
+
+void test_gnss_rate_conversion_helpers() {
+    TEST_ASSERT_EQUAL_UINT16(1000u, amtis::gnss_rate_hz_to_meas_ms(1u));
+    TEST_ASSERT_EQUAL_UINT16(500u, amtis::gnss_rate_hz_to_meas_ms(2u));
+    TEST_ASSERT_EQUAL_UINT16(200u, amtis::gnss_rate_hz_to_meas_ms(5u));
+    TEST_ASSERT_EQUAL_UINT16(100u, amtis::gnss_rate_hz_to_meas_ms(10u));
+    TEST_ASSERT_EQUAL_UINT16(0u, amtis::gnss_rate_hz_to_meas_ms(3u));
+
+    TEST_ASSERT_EQUAL_UINT8(10u, amtis::gnss_meas_ms_to_rate_hz(100u));
+    TEST_ASSERT_EQUAL_UINT8(5u, amtis::gnss_meas_ms_to_rate_hz(200u));
+    TEST_ASSERT_EQUAL_UINT8(2u, amtis::gnss_meas_ms_to_rate_hz(500u));
+    TEST_ASSERT_EQUAL_UINT8(1u, amtis::gnss_meas_ms_to_rate_hz(1000u));
+    TEST_ASSERT_EQUAL_UINT8(0u, amtis::gnss_meas_ms_to_rate_hz(250u));
+}
+
 } // namespace
 
 void setUp() {}
@@ -348,5 +405,7 @@ int main(int, char**) {
     RUN_TEST(test_ack_nak_is_dispatched);
     RUN_TEST(test_days_from_civil_leap_years);
     RUN_TEST(test_utc_nano_negative_borrow);
+    RUN_TEST(test_build_m10_valset_rate_variants);
+    RUN_TEST(test_gnss_rate_conversion_helpers);
     return UNITY_END();
 }
