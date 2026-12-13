@@ -331,6 +331,183 @@ void test_health_json_matches_contract_vector() {
     TEST_ASSERT_FALSE(amtis::format_health_json(s, nullptr, 100u, out_len));
 }
 
+void test_boot_history_ring_rollover_60s_uptime_and_short_boots() {
+    MockNvsStore nvs;
+    amtis::NvsDiagState diag{};
+    amtis::BootHistoryRing hist{};
+
+    // Simulate 20 boots across NVS saves and cold-loss reloads.
+    // Boots 1, 2, 3 end < 60s (15s, 45s, 59s); boots 4..20 reach >= 60s.
+    uint32_t expected_total_up = 0u;
+    for (uint32_t boot = 1u; boot <= 20u; ++boot) {
+        amtis::NvsDiagState loaded_diag{};
+        amtis::BootHistoryRing loaded_hist{};
+        if (boot > 1u) {
+            TEST_ASSERT_TRUE(amtis::DiagnosticsEngine::load_nvs(nvs, loaded_diag));
+            TEST_ASSERT_TRUE(amtis::DiagnosticsEngine::load_boot_history(nvs, loaded_hist));
+        } else {
+            loaded_diag.version = amtis::kNvsDiagVersion;
+        }
+        loaded_diag.boot_count = boot;
+        amtis::DiagnosticsEngine::start_boot_session(
+            loaded_diag, loaded_hist, boot, static_cast<uint8_t>(amtis::ResetReason::POWERON),
+            22);
+
+        uint32_t last_acc = 0u;
+        const uint32_t target_up =
+            (boot == 1u) ? 15u : ((boot == 2u) ? 45u : ((boot == 3u) ? 59u : (boot == 4u ? 60u : 120u)));
+        if (target_up >= 60u) {
+            amtis::DiagnosticsEngine::accumulate_uptime(loaded_diag, loaded_hist, 60u, last_acc);
+        }
+        amtis::DiagnosticsEngine::accumulate_uptime(loaded_diag, loaded_hist, target_up, last_acc);
+        expected_total_up += target_up;
+
+        amtis::BootSessionEntry* slot = amtis::DiagnosticsEngine::active_boot_slot(loaded_hist);
+        TEST_ASSERT_NOT_NULL(slot);
+        slot->first_utc_s = 1796900000u + boot;
+        slot->ride_bytes = boot * 1000u;
+        slot->max_sats = static_cast<uint8_t>(10u + (boot % 8u));
+        slot->last_wifi_rssi = -68;
+        if ((boot % 2u) == 0u) {
+            slot->flags = static_cast<uint8_t>(slot->flags | amtis::kBootFlagSyncedOk);
+        }
+
+        TEST_ASSERT_TRUE(amtis::DiagnosticsEngine::save_nvs(nvs, loaded_diag));
+        TEST_ASSERT_TRUE(amtis::DiagnosticsEngine::save_boot_history(nvs, loaded_hist));
+        diag = loaded_diag;
+        hist = loaded_hist;
+    }
+
+    TEST_ASSERT_EQUAL_UINT32(3u, diag.short_boot_count);
+    TEST_ASSERT_EQUAL_UINT32(expected_total_up, diag.total_uptime_sec);
+    TEST_ASSERT_EQUAL_UINT8(16u, hist.count);
+    TEST_ASSERT_EQUAL_UINT8(4u, hist.write_idx);
+
+    const amtis::BootSessionEntry* newest = amtis::DiagnosticsEngine::active_boot_slot(hist);
+    TEST_ASSERT_NOT_NULL(newest);
+    TEST_ASSERT_EQUAL_UINT32(20u, newest->boot_id);
+    TEST_ASSERT_EQUAL_UINT32(120u, newest->uptime_sec);
+    TEST_ASSERT_EQUAL_UINT32(20000u, newest->ride_bytes);
+
+    // Oldest retained entry in FIFO ring must be boot #5.
+    const amtis::BootSessionEntry& oldest = hist.entries[hist.write_idx];
+    TEST_ASSERT_EQUAL_UINT32(5u, oldest.boot_id);
+    TEST_ASSERT_EQUAL_UINT32(120u, oldest.uptime_sec);
+
+    // Corrupting persisted ring blob must fail cleanly without false acceptance.
+    std::vector<uint8_t> raw(sizeof(amtis::BootHistoryRing), 0u);
+    std::memcpy(raw.data(), &hist, sizeof(hist));
+    raw[24u] ^= 0xFFu;
+    TEST_ASSERT_TRUE(nvs.set_blob("boot_hist", raw.data(), raw.size()));
+    amtis::BootHistoryRing bad_hist{};
+    TEST_ASSERT_FALSE(amtis::DiagnosticsEngine::load_boot_history(nvs, bad_hist));
+}
+
+void test_nvs_v1_migration_preserves_counters() {
+    struct V1Blob {
+        uint32_t version;
+        uint32_t boot_count;
+        uint32_t reset_hist[12];
+        uint32_t rides_started;
+        uint32_t parts_recovered;
+        uint32_t parts_discarded;
+        uint32_t uploads_ok;
+        uint32_t uploads_err;
+        uint32_t http_err;
+        uint32_t uart_drops_total;
+        uint32_t storage_err_total;
+        uint64_t last_shutdown_unix_s;
+        int8_t max_mcu_temp_c;
+        uint8_t pad[3];
+        uint32_t crc32;
+    };
+    static_assert(sizeof(V1Blob) == 104u, "V1Blob size must match legacy layout");
+
+    V1Blob v1{};
+    v1.version = 1u;
+    v1.boot_count = 6u;
+    v1.reset_hist[1] = 5u;
+    v1.reset_hist[3] = 1u;
+    v1.rides_started = 4u;
+    v1.parts_recovered = 1u;
+    v1.uploads_ok = 3u;
+    v1.last_shutdown_unix_s = 1796902500ull;
+    v1.max_mcu_temp_c = 50;
+    v1.crc32 = amtis::crc32_ieee(reinterpret_cast<const uint8_t*>(&v1),
+                                 offsetof(V1Blob, crc32));
+
+    MockNvsStore nvs;
+    TEST_ASSERT_TRUE(nvs.set_blob("diag_state", reinterpret_cast<const uint8_t*>(&v1), sizeof(v1)));
+
+    amtis::NvsDiagState out{};
+    TEST_ASSERT_TRUE(amtis::DiagnosticsEngine::load_nvs(nvs, out));
+    TEST_ASSERT_EQUAL_UINT32(amtis::kNvsDiagVersion, out.version);
+    TEST_ASSERT_EQUAL_UINT32(6u, out.boot_count);
+    TEST_ASSERT_EQUAL_UINT32(5u, out.reset_hist[1]);
+    TEST_ASSERT_EQUAL_UINT32(1u, out.reset_hist[3]);
+    TEST_ASSERT_EQUAL_UINT32(1u, out.parts_recovered);
+    TEST_ASSERT_EQUAL_UINT32(3u, out.uploads_ok);
+    TEST_ASSERT_EQUAL_INT8(50, out.max_mcu_temp_c);
+    TEST_ASSERT_EQUAL_UINT32(0u, out.total_uptime_sec);
+    TEST_ASSERT_EQUAL_UINT32(0u, out.short_boot_count);
+}
+
+void test_health_json_enriched_fields_within_budget() {
+    amtis::NvsDiagState diag{};
+    diag.version = amtis::kNvsDiagVersion;
+    diag.boot_count = 7u;
+    diag.reset_hist[1] = 6u;
+    diag.reset_hist[3] = 1u;
+    diag.total_uptime_sec = 942u;
+    diag.short_boot_count = 2u;
+    diag.uploads_ok = 5u;
+
+    amtis::BootHistoryRing hist{};
+    for (uint32_t i = 1u; i <= 16u; ++i) {
+        amtis::DiagnosticsEngine::start_boot_session(
+            diag, hist, i, static_cast<uint8_t>(amtis::ResetReason::POWERON), 25);
+        amtis::BootSessionEntry* slot = amtis::DiagnosticsEngine::active_boot_slot(hist);
+        TEST_ASSERT_NOT_NULL(slot);
+        slot->uptime_sec = 60u * i;
+        slot->first_utc_s = 1796900000u + i;
+        slot->ride_bytes = 222688u;
+        slot->max_sats = 14u;
+        slot->last_wifi_rssi = -70;
+    }
+
+    amtis::HealthSnapshot snap{};
+    std::strcpy(snap.device_id, "90:DA:72:4A:E3:10");
+    snap.uptime_sec = 120u;
+    snap.reset_reason = 1u;
+    snap.fsm_state = "HOME_SYNC";
+    snap.free_sram_kb = 210u;
+    snap.ring_high_water = 3u;
+    snap.storage_max_write_ms = 5u;
+    snap.rssi_dbm = -70;
+    snap.mcu_temp_c = 41;
+    snap.housing_temp_c = 38;
+    snap.boot_count = 7u;
+    snap.reset_hist = diag.reset_hist;
+    snap.storage_backend = "littlefs";
+    snap.storage_used_bytes = 204800ull;
+    snap.storage_total_bytes = 6291456ull;
+    snap.diag_state = &diag;
+    snap.boot_history = &hist;
+
+    char buf[3072]{};
+    size_t out_len = 0u;
+    TEST_ASSERT_TRUE(amtis::format_health_json(snap, buf, sizeof(buf), out_len));
+    TEST_ASSERT_LESS_THAN_UINT32(3072u, static_cast<uint32_t>(out_len));
+    TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"boot_count\":7"));
+    TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"storage_backend\":\"littlefs\""));
+    TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"reset_histogram\":{"));
+    TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"total_uptime_sec\":942"));
+    TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"recent_boots\":["));
+    // Recent window shows at most 6 latest boots (#11..#16), excluding #10.
+    TEST_ASSERT_NULL(std::strstr(buf, "\"boot_id\":10,"));
+    TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"boot_id\":16,"));
+}
+
 } // namespace
 
 void setUp() {}
@@ -347,5 +524,8 @@ int main(int, char**) {
     RUN_TEST(test_thermal_boundaries_and_clock_rollback);
     RUN_TEST(test_diag_record_vectors);
     RUN_TEST(test_health_json_matches_contract_vector);
+    RUN_TEST(test_boot_history_ring_rollover_60s_uptime_and_short_boots);
+    RUN_TEST(test_nvs_v1_migration_preserves_counters);
+    RUN_TEST(test_health_json_enriched_fields_within_budget);
     return UNITY_END();
 }

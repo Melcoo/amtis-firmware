@@ -99,6 +99,7 @@ struct AmtisRuntime {
     EspCryptoProvider crypto;
     DiagnosticsEngine diagnostics;
     NvsDiagState diag_state{};
+    BootHistoryRing boot_history{};
     SpscRingBuffer ring;
     RideRecorder recorder;
     FsmConfig cfg;
@@ -132,6 +133,12 @@ struct AmtisRuntime {
     std::atomic<uint32_t> uploads_err{0};
     std::atomic<uint32_t> boot_ms{0};
     std::atomic<uint32_t> fw_git_hash{0};
+    std::atomic<uint32_t> first_utc_s{0};
+    std::atomic<uint32_t> ride_bytes{0};
+    std::atomic<uint8_t> max_sats{0};
+    std::atomic<int8_t> last_wifi_rssi{0};
+    std::atomic<int32_t> last_http_status{0};
+    std::atomic<bool> synced_ok{false};
     std::atomic<bool> wifi_pending{false};
     std::atomic<bool> server_pending{false};
     bool rtos_ok = false;

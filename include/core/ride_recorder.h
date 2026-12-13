@@ -39,6 +39,7 @@ public:
     const char* active_path() const noexcept { return recording_ ? path_ : nullptr; }
     uint16_t max_write_ms() const noexcept { return max_write_ms_; }
     uint16_t write_errors() const noexcept { return write_errors_; }
+    uint32_t ride_bytes_written() const noexcept { return ride_bytes_written_; }
     void reset_interval_metrics() noexcept;
 
 private:
@@ -61,6 +62,7 @@ private:
     uint32_t last_flush_ms_;
     uint16_t max_write_ms_;
     uint16_t write_errors_;
+    uint32_t ride_bytes_written_;
 };
 
 }

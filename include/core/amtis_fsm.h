@@ -87,6 +87,9 @@ public:
 
     FsmState state() const noexcept { return state_; }
     uint32_t sync_backoff_ms() const noexcept { return sync_backoff_ms_; }
+    int32_t last_http_status() const noexcept { return last_http_status_; }
+    int8_t last_wifi_rssi() const noexcept { return last_wifi_rssi_; }
+    bool boot_health_attempted() const noexcept { return boot_health_attempted_; }
     void request_force_sync() noexcept;
 
 private:
@@ -124,6 +127,10 @@ private:
     bool wifi_connected_;
     bool force_sync_requested_;
     bool external_storage_yielded_;
+    bool boot_health_attempted_;
+    bool boot_health_only_;
+    int8_t last_wifi_rssi_;
+    int32_t last_http_status_;
 };
 
 }

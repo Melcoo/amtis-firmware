@@ -68,6 +68,7 @@ void setup() {
         nvs_ok && amtis::DiagnosticsEngine::load_nvs(boot_nvs, diag);
     if (!have_diag) {
         std::memset(&diag, 0, sizeof(diag));
+        diag.version = amtis::kNvsDiagVersion;
     }
 
     amtis::RtcCrashBreadcrumb previous{};
@@ -112,6 +113,12 @@ void setup() {
     amtis::AmtisRuntime& rt = amtis::runtime();
     rt.diag_state = diag;
     (void)rt.nvs.begin();
+    if (!amtis::DiagnosticsEngine::load_boot_history(rt.nvs, rt.boot_history)) {
+        std::memset(&rt.boot_history, 0, sizeof(rt.boot_history));
+    }
+    amtis::DiagnosticsEngine::start_boot_session(rt.diag_state, rt.boot_history,
+                                                 diag.boot_count, settings.reset_reason,
+                                                 static_cast<int8_t>(0));
     rt.fw_git_hash.store(settings.fw_git_hash);
     rt.boot_ms.store(static_cast<uint32_t>(millis()));
     rt.diagnostics.init_boot_thermal(reset, 0u, diag.last_shutdown_unix_s, 3);

@@ -74,10 +74,10 @@ bool verify_upload_ack(int32_t http_status, const uint8_t* resp, size_t len,
 
 bool upload_ride_file(IBlockStorage& fs, INetworkClient& net, ICryptoProvider& crypto,
                       const UploadConfig& cfg, const char* path, const char* ride_filename,
-                      uint64_t now_unix_s) noexcept;
+                      uint64_t now_unix_s, int32_t* out_http_status = nullptr) noexcept;
 
 bool post_health_snapshot(INetworkClient& net, ICryptoProvider& crypto,
                           const UploadConfig& cfg, const HealthSnapshot& snap,
-                          uint64_t now_unix_s) noexcept;
+                          uint64_t now_unix_s, int32_t* out_http_status = nullptr) noexcept;
 
 }

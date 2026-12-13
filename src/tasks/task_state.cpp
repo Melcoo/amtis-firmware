@@ -39,7 +39,11 @@ uint16_t clamp_u16(uint32_t v) noexcept {
 }
 
 void ensure_time_synced(AmtisRuntime& rt) noexcept {
-    if (rt.clock.wall_unix_ms() / 1000ull >= kMinValidUnixS) {
+    const uint64_t cur_s = rt.clock.wall_unix_ms() / 1000ull;
+    if (cur_s >= kMinValidUnixS) {
+        if (cur_s <= 0xFFFFFFFFull && rt.first_utc_s.load(std::memory_order_relaxed) == 0u) {
+            rt.first_utc_s.store(static_cast<uint32_t>(cur_s), std::memory_order_relaxed);
+        }
         return;
     }
     if (!rt.net.is_connected()) {
@@ -54,7 +58,11 @@ void ensure_time_synced(AmtisRuntime& rt) noexcept {
     const uint32_t start = now;
     while ((static_cast<uint32_t>(millis()) - start) < kSntpWaitMs) {
         (void)esp_task_wdt_reset();
-        if (rt.clock.wall_unix_ms() / 1000ull >= kMinValidUnixS) {
+        const uint64_t synced_s = rt.clock.wall_unix_ms() / 1000ull;
+        if (synced_s >= kMinValidUnixS) {
+            if (synced_s <= 0xFFFFFFFFull && rt.first_utc_s.load(std::memory_order_relaxed) == 0u) {
+                rt.first_utc_s.store(static_cast<uint32_t>(synced_s), std::memory_order_relaxed);
+            }
             return;
         }
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -125,6 +133,20 @@ void fill_live_metrics(void* ctx, HealthSnapshot& snap) noexcept {
     snap.storage_write_errors = rt.recorder.write_errors();
     snap.mcu_temp_c = rt.current_temp_c.load();
     snap.housing_temp_c = rt.diagnostics.estimate_housing_temp_c(snap.mcu_temp_c);
+    snap.boot_count = settings().boot_count;
+    snap.fw_git_hash = settings().fw_git_hash;
+    snap.reset_hist = rt.diag_state.reset_hist;
+#if defined(AMTIS_STORAGE_LITTLEFS)
+    snap.storage_backend = "littlefs";
+#else
+    snap.storage_backend = "sd";
+#endif
+    const uint64_t total = rt.storage.total_bytes();
+    const uint64_t free_b = rt.storage.free_bytes();
+    snap.storage_total_bytes = total;
+    snap.storage_used_bytes = (total >= free_b) ? (total - free_b) : 0ull;
+    snap.diag_state = &rt.diag_state;
+    snap.boot_history = &rt.boot_history;
 }
 
 } // namespace
@@ -165,6 +187,22 @@ void task_state_entry(void* arg) noexcept {
             rt.fsm.on_telemetry(rec);
         }
         rt.fsm.tick();
+        const uint32_t rbytes = rt.recorder.ride_bytes_written();
+        if (rbytes > rt.ride_bytes.load(std::memory_order_relaxed)) {
+            rt.ride_bytes.store(rbytes, std::memory_order_relaxed);
+        }
+        const int8_t rssi = rt.fsm.last_wifi_rssi();
+        if (rssi != 0) {
+            rt.last_wifi_rssi.store(rssi, std::memory_order_relaxed);
+        }
+        const int32_t http_st = rt.fsm.last_http_status();
+        if (http_st != 0) {
+            rt.last_http_status.store(http_st, std::memory_order_relaxed);
+        }
+        if (rt.fsm.state() == FsmState::IDLE_SYNCED &&
+            (rt.uploads_ok.load(std::memory_order_relaxed) > 0u || http_st == 200)) {
+            rt.synced_ok.store(true, std::memory_order_relaxed);
+        }
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }

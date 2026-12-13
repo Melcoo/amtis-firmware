@@ -119,6 +119,7 @@ RideRecorder::RideRecorder(IBlockStorage& fs, IClock& clk) noexcept : fs_(fs), c
     last_flush_ms_ = 0u;
     max_write_ms_ = 0u;
     write_errors_ = 0u;
+    ride_bytes_written_ = 0u;
 }
 
 bool RideRecorder::start_ride(const uint8_t mac[6], uint32_t boot_count,
@@ -161,6 +162,7 @@ bool RideRecorder::start_ride(const uint8_t mac[6], uint32_t boot_count,
         return false;
     }
     max_write_ms_ = sat_u16(dt);
+    ride_bytes_written_ += static_cast<uint32_t>(sizeof(header_));
 
     stage_len_ = 0u;
     recording_ = true;
@@ -196,8 +198,15 @@ bool RideRecorder::flush_stage() noexcept {
         write_errors_ = sat_u16(static_cast<uint32_t>(write_errors_) + 1u);
         return false;
     }
+    ride_bytes_written_ += static_cast<uint32_t>(stage_len_);
     stage_len_ = 0u;
     last_flush_ms_ = clk_.monotonic_ms();
+    {
+        const uint64_t total = fs_.total_bytes();
+        if (total > 0u && fs_.free_bytes() * 100u < total * 15u) {
+            (void)run_storage_gc("/");
+        }
+    }
     return true;
 }
 

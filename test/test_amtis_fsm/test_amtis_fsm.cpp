@@ -998,6 +998,56 @@ void test_fsm_underground_garage_sync_flow() {
     TEST_ASSERT_EQUAL_UINT32(1u, env.net.post_calls());
 }
 
+void test_fsm_boot_health_checkin_with_zero_unsynced_bins() {
+    FsmEnv env(make_cfg(true));
+    env.net.set_connect_result(true);
+    env.net.set_canned_response(200, "{\"status\":\"ok\"}");
+    env.clk.set_wall_unix_ms(kStartUnixMs);
+
+    env.fsm.begin();
+    TEST_ASSERT_EQUAL_UINT8(state_u8(FsmState::ACQUIRE_FIX), state_u8(env.fsm.state()));
+    TEST_ASSERT_FALSE(env.fsm.boot_health_attempted());
+
+    env.clk.advance_ms(30000u);
+    env.fsm.tick();
+    TEST_ASSERT_EQUAL_UINT8(state_u8(FsmState::HOME_DWELL_WIFI_SCAN),
+                            state_u8(env.fsm.state()));
+    TEST_ASSERT_TRUE(env.fsm.boot_health_attempted());
+
+    env.fsm.tick();
+    TEST_ASSERT_EQUAL_UINT8(state_u8(FsmState::IDLE_SYNCED), state_u8(env.fsm.state()));
+    TEST_ASSERT_EQUAL_UINT32(1u, env.net.connect_calls());
+    TEST_ASSERT_EQUAL_UINT32(0u, env.net.stream_calls());
+    TEST_ASSERT_EQUAL_UINT32(1u, env.net.post_calls());
+    TEST_ASSERT_EQUAL_INT32(200, env.fsm.last_http_status());
+    TEST_ASSERT_LESS_THAN_INT8(0, env.fsm.last_wifi_rssi());
+}
+
+void test_fsm_boot_health_checkin_does_not_loop_on_wifi_fail() {
+    FsmEnv env(make_cfg(true));
+    env.net.set_connect_result(false);
+    env.clk.set_wall_unix_ms(kStartUnixMs);
+
+    env.fsm.begin();
+    env.clk.advance_ms(30000u);
+    env.fsm.tick();
+    TEST_ASSERT_EQUAL_UINT8(state_u8(FsmState::HOME_DWELL_WIFI_SCAN),
+                            state_u8(env.fsm.state()));
+
+    env.fsm.tick();
+    TEST_ASSERT_EQUAL_UINT8(state_u8(FsmState::ACQUIRE_FIX), state_u8(env.fsm.state()));
+    TEST_ASSERT_EQUAL_UINT32(1u, env.net.connect_calls());
+    TEST_ASSERT_TRUE(env.fsm.boot_health_attempted());
+
+    // Subsequent ticks without GNSS fix and 0 unsynced bins must NOT retry Wi-Fi scan.
+    env.clk.advance_ms(60000u);
+    env.fsm.tick();
+    env.clk.advance_ms(60000u);
+    env.fsm.tick();
+    TEST_ASSERT_EQUAL_UINT8(state_u8(FsmState::ACQUIRE_FIX), state_u8(env.fsm.state()));
+    TEST_ASSERT_EQUAL_UINT32(1u, env.net.connect_calls());
+}
+
 } // namespace
 
 void setUp() {}
@@ -1024,5 +1074,7 @@ int main(int, char**) {
     RUN_TEST(test_fsm_request_force_sync_resets_backoff_and_attempts_now);
     RUN_TEST(test_fsm_external_pipeline_callbacks);
     RUN_TEST(test_fsm_post_health_uses_fill_live_metrics);
+    RUN_TEST(test_fsm_boot_health_checkin_with_zero_unsynced_bins);
+    RUN_TEST(test_fsm_boot_health_checkin_does_not_loop_on_wifi_fail);
     return UNITY_END();
 }

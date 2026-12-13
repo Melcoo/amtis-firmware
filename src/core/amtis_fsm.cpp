@@ -147,7 +147,11 @@ AmtisFsm::AmtisFsm(IBlockStorage& fs, IClock& clk, INetworkClient& net,
       have_fix_(false),
       wifi_connected_(false),
       force_sync_requested_(false),
-      external_storage_yielded_(false) {
+      external_storage_yielded_(false),
+      boot_health_attempted_(false),
+      boot_health_only_(false),
+      last_wifi_rssi_(0),
+      last_http_status_(0) {
     if (sync_backoff_ms_ > cfg_.sync_backoff_max_ms) {
         sync_backoff_ms_ = cfg_.sync_backoff_max_ms;
     }
@@ -190,6 +194,10 @@ void AmtisFsm::begin() noexcept {
     wifi_connected_ = net_.is_connected();
     force_sync_requested_ = false;
     external_storage_yielded_ = false;
+    boot_health_attempted_ = false;
+    boot_health_only_ = false;
+    last_wifi_rssi_ = 0;
+    last_http_status_ = 0;
     reset_sync_backoff(boot_ms_);
     enter(FsmState::BOOT_RECOVERY);
     if (!cfg_.external_recorder_pipeline) {
@@ -295,12 +303,21 @@ void AmtisFsm::tick() noexcept {
         case FsmState::BOOT_RECOVERY:
             enter(FsmState::ACQUIRE_FIX);
             break;
-        case FsmState::ACQUIRE_FIX:
+        case FsmState::ACQUIRE_FIX: {
+            const bool have_bin = has_unsynced_bin();
+            const bool want_boot_health = !boot_health_attempted_ &&
+                                          cfg_.wifi_ssid != nullptr &&
+                                          cfg_.wifi_ssid[0] != '\0';
             if (!have_fix_ && (now - boot_ms_) >= cfg_.garage_nofix_ms &&
-                has_unsynced_bin()) {
+                (have_bin || want_boot_health)) {
+                boot_health_only_ = !have_bin;
+                if (boot_health_only_) {
+                    boot_health_attempted_ = true;
+                }
                 enter_scan();
             }
             break;
+        }
         case FsmState::RIDING_LOG:
             if (dwell_active_ && (now - dwell_start_ms_) >= cfg_.dwell_ms) {
                 enter_scan();
@@ -405,11 +422,24 @@ void AmtisFsm::attempt_connect_and_sync() noexcept {
             return;
         }
         if (!net_.connect(cfg_.wifi_ssid, cfg_.wifi_psk, cfg_.wifi_timeout_ms)) {
+            if (boot_health_only_) {
+                boot_health_only_ = false;
+                net_.disconnect();
+                wifi_connected_ = false;
+                enter(FsmState::ACQUIRE_FIX);
+                return;
+            }
             schedule_sync_retry(now);
             return;
         }
     }
     wifi_connected_ = true;
+    {
+        int8_t rssi = 0;
+        if (net_.rssi_dbm(rssi)) {
+            last_wifi_rssi_ = rssi;
+        }
+    }
 
     if (cfg_.external_recorder_pipeline) {
         if (!external_storage_yielded_) {
@@ -429,9 +459,24 @@ void AmtisFsm::attempt_connect_and_sync() noexcept {
 
     enter(FsmState::SYNCING_CLOUD);
     if (!run_sync()) {
+        if (boot_health_only_) {
+            boot_health_only_ = false;
+            if (cfg_.external_recorder_pipeline && external_storage_yielded_) {
+                if (cfg_.on_resume_logging != nullptr) {
+                    cfg_.on_resume_logging(cfg_.cb_ctx);
+                }
+                external_storage_yielded_ = false;
+            }
+            net_.disconnect();
+            wifi_connected_ = false;
+            enter(FsmState::ACQUIRE_FIX);
+            return;
+        }
         schedule_sync_retry(clk_.monotonic_ms());
         return;
     }
+    boot_health_only_ = false;
+    boot_health_attempted_ = true;
     reset_sync_backoff(now);
     if (cfg_.external_recorder_pipeline && external_storage_yielded_) {
         if (cfg_.on_resume_logging != nullptr) {
@@ -453,7 +498,13 @@ bool AmtisFsm::run_sync() noexcept {
         join_path(cfg_.ride_dir != nullptr ? cfg_.ride_dir : "/", entries[i].name, path,
                   sizeof(path));
         const uint64_t now_s = clk_.wall_unix_ms() / 1000u;
-        if (!upload_ride_file(fs_, net_, crypto_, cfg_.upload, path, entries[i].name, now_s)) {
+        int32_t http_status = 0;
+        const bool up_ok = upload_ride_file(fs_, net_, crypto_, cfg_.upload, path,
+                                            entries[i].name, now_s, &http_status);
+        if (http_status != 0) {
+            last_http_status_ = http_status;
+        }
+        if (!up_ok) {
             return false;
         }
     }
@@ -525,7 +576,12 @@ bool AmtisFsm::post_health() noexcept {
         snap.storage_write_errors = recorder_.write_errors();
     }
     int8_t rssi = 0;
-    snap.rssi_dbm = net_.rssi_dbm(rssi) ? rssi : 0;
+    if (net_.rssi_dbm(rssi)) {
+        last_wifi_rssi_ = rssi;
+        snap.rssi_dbm = rssi;
+    } else {
+        snap.rssi_dbm = last_wifi_rssi_;
+    }
     snap.mcu_temp_c = cfg_.boot_temp_c;
     snap.housing_temp_c = diag_.estimate_housing_temp_c(cfg_.boot_temp_c);
     if (cfg_.fill_live_metrics != nullptr) {
@@ -533,10 +589,16 @@ bool AmtisFsm::post_health() noexcept {
     }
 
     const uint64_t now_s = clk_.wall_unix_ms() / 1000u;
-    return post_health_snapshot(net_, crypto_, cfg_.upload, snap, now_s);
+    int32_t http_status = 0;
+    const bool ok = post_health_snapshot(net_, crypto_, cfg_.upload, snap, now_s, &http_status);
+    if (http_status != 0) {
+        last_http_status_ = http_status;
+    }
+    return ok;
 }
 
 void AmtisFsm::request_force_sync() noexcept {
+    boot_health_only_ = false;
     reset_sync_backoff(clk_.monotonic_ms());
     force_sync_requested_ = true;
 }

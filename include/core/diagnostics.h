@@ -11,6 +11,43 @@ namespace amtis {
 
 uint32_t crc32_ieee(const uint8_t* data, size_t len) noexcept;
 
+inline constexpr uint32_t kNvsDiagVersion = 2u;
+inline constexpr uint32_t kBootHistoryVersion = 1u;
+inline constexpr size_t kBootHistoryDepth = 16u;
+inline constexpr uint8_t kBootFlagSyncedOk = 0x01u;
+inline constexpr uint8_t kBootFlagShortEvaluated = 0x02u;
+
+struct BootSessionEntry {
+    uint32_t boot_id;
+    uint32_t uptime_sec;
+    uint32_t first_utc_s;
+    uint32_t ride_bytes;
+    uint8_t reset_reason;
+    uint8_t peak_state;
+    uint8_t last_state;
+    uint8_t max_sats;
+    int8_t max_temp_c;
+    int8_t last_wifi_rssi;
+    uint8_t flags;
+    uint8_t pad;
+};
+
+static_assert(sizeof(BootSessionEntry) == 24u, "BootSessionEntry must be 24 bytes");
+static_assert(std::is_trivially_copyable_v<BootSessionEntry>,
+              "BootSessionEntry must be trivially copyable");
+
+struct BootHistoryRing {
+    uint32_t version;
+    uint8_t write_idx;
+    uint8_t count;
+    uint8_t pad[2];
+    BootSessionEntry entries[kBootHistoryDepth];
+    uint32_t crc32;
+};
+
+static_assert(std::is_trivially_copyable_v<BootHistoryRing>,
+              "BootHistoryRing must be trivially copyable");
+
 struct NvsDiagState {
     uint32_t version;
     uint32_t boot_count;
@@ -26,6 +63,8 @@ struct NvsDiagState {
     uint64_t last_shutdown_unix_s;
     int8_t max_mcu_temp_c;
     uint8_t pad[3];
+    uint32_t total_uptime_sec;
+    uint32_t short_boot_count;
     uint32_t crc32;
 };
 
@@ -50,18 +89,27 @@ static_assert(std::is_trivially_copyable_v<RtcCrashBreadcrumb>,
 inline constexpr uint32_t kCrashBreadcrumbMagic = 0x414D5442u;
 
 struct HealthSnapshot {
-    char device_id[18];
-    uint32_t uptime_sec;
-    uint8_t reset_reason;
-    const char* fsm_state;
-    uint16_t free_sram_kb;
-    uint16_t ring_high_water;
-    uint16_t storage_max_write_ms;
-    uint16_t uart_rx_drops;
-    uint16_t storage_write_errors;
-    int8_t rssi_dbm;
-    int8_t mcu_temp_c;
-    int8_t housing_temp_c;
+    char device_id[18]{};
+    uint32_t uptime_sec = 0u;
+    uint8_t reset_reason = 0u;
+    const char* fsm_state = nullptr;
+    uint16_t free_sram_kb = 0u;
+    uint16_t ring_high_water = 0u;
+    uint16_t storage_max_write_ms = 0u;
+    uint16_t uart_rx_drops = 0u;
+    uint16_t storage_write_errors = 0u;
+    int8_t rssi_dbm = 0;
+    int8_t mcu_temp_c = 0;
+    int8_t housing_temp_c = 0;
+    // Optional Rev A.2 enriched fields (zero/null defaults keep baseline JSON contract intact)
+    uint32_t boot_count = 0u;
+    uint32_t fw_git_hash = 0u;
+    const uint32_t* reset_hist = nullptr;
+    const char* storage_backend = nullptr;
+    uint64_t storage_used_bytes = 0ull;
+    uint64_t storage_total_bytes = 0ull;
+    const NvsDiagState* diag_state = nullptr;
+    const BootHistoryRing* boot_history = nullptr;
 };
 
 class DiagnosticsEngine {
@@ -70,6 +118,19 @@ public:
 
     static bool load_nvs(INvsStore& nvs, NvsDiagState& out) noexcept;
     static bool save_nvs(INvsStore& nvs, NvsDiagState& st) noexcept;
+
+    static bool load_boot_history(INvsStore& nvs, BootHistoryRing& out) noexcept;
+    static bool save_boot_history(INvsStore& nvs, BootHistoryRing& hist) noexcept;
+
+    static void start_boot_session(NvsDiagState& diag, BootHistoryRing& hist,
+                                   uint32_t boot_id, uint8_t reset_reason,
+                                   int8_t boot_temp_c) noexcept;
+    static BootSessionEntry* active_boot_slot(BootHistoryRing& hist) noexcept;
+    static const BootSessionEntry* active_boot_slot(const BootHistoryRing& hist) noexcept;
+    static void accumulate_uptime(NvsDiagState& diag, BootHistoryRing& hist,
+                                  uint32_t current_uptime_sec,
+                                  uint32_t& last_accounted_uptime_sec) noexcept;
+    static const char* reset_reason_short(uint8_t reason) noexcept;
 
     static bool validate_breadcrumb(const RtcCrashBreadcrumb& bc) noexcept;
     static void seal_breadcrumb(RtcCrashBreadcrumb& bc) noexcept;

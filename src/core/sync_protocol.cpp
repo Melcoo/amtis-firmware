@@ -615,7 +615,10 @@ bool verify_upload_ack(int32_t http_status, const uint8_t* resp, size_t len,
 
 bool upload_ride_file(IBlockStorage& fs, INetworkClient& net, ICryptoProvider& crypto,
                       const UploadConfig& cfg, const char* path, const char* ride_filename,
-                      uint64_t now_unix_s) noexcept {
+                      uint64_t now_unix_s, int32_t* out_http_status) noexcept {
+    if (out_http_status != nullptr) {
+        *out_http_status = 0;
+    }
     if (cfg.base_url == nullptr || cfg.root_ca_pem == nullptr || path == nullptr ||
         ride_filename == nullptr) {
         return false;
@@ -719,6 +722,9 @@ bool upload_ride_file(IBlockStorage& fs, INetworkClient& net, ICryptoProvider& c
         url, cfg.root_ca_pem, headers, 7u, file_size, &stream_read_chunk, &ctx, status, resp,
         sizeof(resp), resp_len);
     fs.close();
+    if (out_http_status != nullptr) {
+        *out_http_status = status;
+    }
 
     if (!transport_ok || ctx.failed || ctx.remaining != 0u) {
         return false;
@@ -731,15 +737,18 @@ bool upload_ride_file(IBlockStorage& fs, INetworkClient& net, ICryptoProvider& c
 
 bool post_health_snapshot(INetworkClient& net, ICryptoProvider& crypto,
                           const UploadConfig& cfg, const HealthSnapshot& snap,
-                          uint64_t now_unix_s) noexcept {
+                          uint64_t now_unix_s, int32_t* out_http_status) noexcept {
+    if (out_http_status != nullptr) {
+        *out_http_status = 0;
+    }
     if (cfg.base_url == nullptr || cfg.root_ca_pem == nullptr) {
         return false;
     }
 
-    constexpr size_t kHealthBodyStackCap = 512u;
-    static_assert(kHealthBodyStackCap <= kHealthJsonCap,
-                  "health body stack cap must fit protocol cap");
-    char body[kHealthBodyStackCap];
+    constexpr size_t kHealthBodyCap = 3072u;
+    static_assert(kHealthBodyCap <= kHealthJsonCap,
+                  "health body cap must fit protocol cap");
+    static char body[kHealthBodyCap];
     size_t body_len = 0u;
     if (!format_health_json(snap, body, sizeof(body), body_len)) {
         return false;
@@ -784,6 +793,9 @@ bool post_health_snapshot(INetworkClient& net, ICryptoProvider& crypto,
     const bool transport_ok = net.http_post(
         url, cfg.root_ca_pem, headers, 6u, reinterpret_cast<const uint8_t*>(body), body_len,
         status, resp, sizeof(resp), resp_len);
+    if (out_http_status != nullptr) {
+        *out_http_status = status;
+    }
     return transport_ok && status == 200;
 }
 

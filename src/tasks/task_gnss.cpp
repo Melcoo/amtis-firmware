@@ -25,9 +25,17 @@ void on_telemetry(void* ctx, const TelemetryRecordV2& rec) {
     AmtisRuntime& rt = runtime();
     (void)rt.ring.try_push(rec);
     rt.fixes.publish(rec, static_cast<uint32_t>(millis()));
+    if (rec.sats > rt.max_sats.load(std::memory_order_relaxed)) {
+        rt.max_sats.store(rec.sats, std::memory_order_relaxed);
+    }
     const uint64_t wall_s = rt.clock.wall_unix_ms() / 1000ull;
     if (rec.unix_ms != 0ull && wall_s < kMinValidUnixS) {
         (void)rt.clock.set_wall_unix_ms(rec.unix_ms);
+    }
+    const uint64_t rec_s = rec.unix_ms / 1000ull;
+    if (rec_s >= kMinValidUnixS && rec_s <= 0xFFFFFFFFull &&
+        rt.first_utc_s.load(std::memory_order_relaxed) == 0u) {
+        rt.first_utc_s.store(static_cast<uint32_t>(rec_s), std::memory_order_relaxed);
     }
 }
 

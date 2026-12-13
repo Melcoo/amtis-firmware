@@ -293,8 +293,10 @@ bool EspStorage::list_dir(const char* dir, IFileVisitor& visitor) noexcept {
         }
 
         char child_path[kMaxPathLen];
-        const int written = std::snprintf(child_path, sizeof(child_path), "%s/%s", full_dir,
-                                          entry->d_name);
+        const size_t dir_len = std::strlen(full_dir);
+        const char* sep = (dir_len > 0u && full_dir[dir_len - 1u] == '/') ? "" : "/";
+        const int written = std::snprintf(child_path, sizeof(child_path), "%s%s%s", full_dir,
+                                          sep, entry->d_name);
         if (written < 0 || static_cast<size_t>(written) >= sizeof(child_path)) {
             ::closedir(handle);
             return false;

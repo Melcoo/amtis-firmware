@@ -18,7 +18,7 @@ namespace {
 
 constexpr uint32_t kTempIntervalMs = 60000u;
 constexpr uint32_t kBreadcrumbIntervalMs = 10000u;
-constexpr uint32_t kNvsIntervalMs = 300000u;
+constexpr uint32_t kNvsIntervalMs = 60000u;
 constexpr size_t kCliCap = 128u;
 constexpr size_t kMaxTokens = 6u;
 
@@ -177,6 +177,94 @@ public:
     }
 };
 
+bool ends_with(const char* s, const char* suffix) noexcept {
+    if (s == nullptr || suffix == nullptr) {
+        return false;
+    }
+    const size_t slen = std::strlen(s);
+    const size_t tlen = std::strlen(suffix);
+    if (slen < tlen) {
+        return false;
+    }
+    return std::strcmp(s + (slen - tlen), suffix) == 0;
+}
+
+class PurgeSyncedCollector final : public IFileVisitor {
+public:
+    static constexpr size_t kMaxPaths = 32u;
+    static constexpr size_t kMaxPathLen = 64u;
+    char paths[kMaxPaths][kMaxPathLen]{};
+    size_t count = 0u;
+
+    bool visit(const char* path, size_t size) noexcept override {
+        (void)size;
+        if (path != nullptr && ends_with(path, ".synced") && count < kMaxPaths) {
+            copy_cstr(paths[count], kMaxPathLen, path);
+            ++count;
+        }
+        return count < kMaxPaths;
+    }
+};
+
+uint8_t fsm_peak_rank(FsmState st) noexcept {
+    switch (st) {
+        case FsmState::BOOT_RECOVERY:
+            return 0u;
+        case FsmState::ACQUIRE_FIX:
+            return 1u;
+        case FsmState::HOME_DWELL_WIFI_SCAN:
+            return 2u;
+        case FsmState::SYNCING_CLOUD:
+            return 3u;
+        case FsmState::IDLE_SYNCED:
+            return 4u;
+        case FsmState::RIDING_LOG:
+            return 5u;
+        case FsmState::FAULT:
+            return 6u;
+    }
+    return 0u;
+}
+
+void sync_active_boot_slot(AmtisRuntime& rt, uint32_t up_sec,
+                           uint32_t& last_accounted_uptime_sec) noexcept {
+    DiagnosticsEngine::accumulate_uptime(rt.diag_state, rt.boot_history, up_sec,
+                                         last_accounted_uptime_sec);
+    BootSessionEntry* slot = DiagnosticsEngine::active_boot_slot(rt.boot_history);
+    if (slot == nullptr) {
+        return;
+    }
+    const uint32_t first_utc = rt.first_utc_s.load(std::memory_order_relaxed);
+    if (first_utc > 0u && slot->first_utc_s == 0u) {
+        slot->first_utc_s = first_utc;
+    }
+    const uint32_t rbytes = rt.ride_bytes.load(std::memory_order_relaxed);
+    if (rbytes > slot->ride_bytes) {
+        slot->ride_bytes = rbytes;
+    }
+    const FsmState cur_st = rt.fsm.state();
+    slot->last_state = static_cast<uint8_t>(cur_st);
+    if (fsm_peak_rank(cur_st) > fsm_peak_rank(static_cast<FsmState>(slot->peak_state))) {
+        slot->peak_state = static_cast<uint8_t>(cur_st);
+    }
+    const uint8_t sats = rt.max_sats.load(std::memory_order_relaxed);
+    if (sats > slot->max_sats) {
+        slot->max_sats = sats;
+    }
+    const int8_t max_t = rt.max_temp_c.load(std::memory_order_relaxed);
+    if (max_t != kTempUncalibrated &&
+        (slot->max_temp_c == 0 || max_t > slot->max_temp_c)) {
+        slot->max_temp_c = max_t;
+    }
+    const int8_t rssi = rt.last_wifi_rssi.load(std::memory_order_relaxed);
+    if (rssi != 0) {
+        slot->last_wifi_rssi = rssi;
+    }
+    if (rt.synced_ok.load(std::memory_order_relaxed)) {
+        slot->flags = static_cast<uint8_t>(slot->flags | kBootFlagSyncedOk);
+    }
+}
+
 bool persist_string(AmtisRuntime& rt, const char* key, const char* value) noexcept {
     const size_t len = std::strlen(value) + 1u;
     if (!rt.nvs.set_blob(key, reinterpret_cast<const uint8_t*>(value), len)) {
@@ -185,8 +273,10 @@ bool persist_string(AmtisRuntime& rt, const char* key, const char* value) noexce
     return rt.nvs.commit();
 }
 
-void save_nvs(AmtisRuntime& rt) noexcept {
-    rt.diag_state.version = 1u;
+void save_nvs(AmtisRuntime& rt, uint32_t up_sec,
+              uint32_t& last_accounted_uptime_sec) noexcept {
+    sync_active_boot_slot(rt, up_sec, last_accounted_uptime_sec);
+    rt.diag_state.version = kNvsDiagVersion;
     rt.diag_state.boot_count = settings().boot_count;
     rt.diag_state.max_mcu_temp_c = rt.max_temp_c.load();
     rt.diag_state.uart_drops_total = rt.uart_rx_drops.load();
@@ -195,6 +285,7 @@ void save_nvs(AmtisRuntime& rt) noexcept {
     rt.diag_state.uploads_err = rt.uploads_err.load();
     rt.diag_state.last_shutdown_unix_s = rt.clock.wall_unix_ms() / 1000ull;
     (void)DiagnosticsEngine::save_nvs(rt.nvs, rt.diag_state);
+    (void)DiagnosticsEngine::save_boot_history(rt.nvs, rt.boot_history);
 }
 
 void record_breadcrumb(AmtisRuntime& rt) noexcept {
@@ -357,16 +448,102 @@ void print_status(AmtisRuntime& rt) noexcept {
                   static_cast<unsigned>(heap));
 }
 
-void print_diag(AmtisRuntime& rt) noexcept {
-    Serial.printf("DIAG boot=%u rec=%u disc=%u up_ok=%u up_err=%u uart_drop=%u st_err=%u max_temp=%dC\n",
-                  static_cast<unsigned>(rt.diag_state.boot_count),
-                  static_cast<unsigned>(rt.diag_state.parts_recovered),
-                  static_cast<unsigned>(rt.diag_state.parts_discarded),
-                  static_cast<unsigned>(rt.uploads_ok.load()),
-                  static_cast<unsigned>(rt.uploads_err.load()),
-                  static_cast<unsigned>(rt.uart_rx_drops.load()),
-                  static_cast<unsigned>(rt.recorder.write_errors()),
-                  static_cast<int>(rt.max_temp_c.load()));
+void print_diag(AmtisRuntime& rt, uint32_t& last_accounted_uptime_sec) noexcept {
+    const uint32_t up_sec = static_cast<uint32_t>(millis() / 1000u);
+    sync_active_boot_slot(rt, up_sec, last_accounted_uptime_sec);
+    uint64_t total_b = 0ull;
+    uint64_t free_b = 0ull;
+    if (rt.storage_mutex != nullptr &&
+        xSemaphoreTake(rt.storage_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        total_b = rt.storage.total_bytes();
+        free_b = rt.storage.free_bytes();
+        (void)xSemaphoreGive(rt.storage_mutex);
+    }
+    const uint64_t used_b = (total_b >= free_b) ? (total_b - free_b) : 0ull;
+    Serial.printf(
+        "DIAG boot=%u up=%us tot_up=%us short=%u rst=%s http=%d rssi=%d fs=%u/%uKB "
+        "rec=%u disc=%u up_ok=%u up_err=%u uart_drop=%u st_err=%u max_temp=%dC\n",
+        static_cast<unsigned>(rt.diag_state.boot_count),
+        static_cast<unsigned>(up_sec),
+        static_cast<unsigned>(rt.diag_state.total_uptime_sec),
+        static_cast<unsigned>(rt.diag_state.short_boot_count),
+        DiagnosticsEngine::reset_reason_short(settings().reset_reason),
+        static_cast<int>(rt.last_http_status.load(std::memory_order_relaxed)),
+        static_cast<int>(rt.last_wifi_rssi.load(std::memory_order_relaxed)),
+        static_cast<unsigned>(used_b / 1024ull),
+        static_cast<unsigned>(total_b / 1024ull),
+        static_cast<unsigned>(rt.diag_state.parts_recovered),
+        static_cast<unsigned>(rt.diag_state.parts_discarded),
+        static_cast<unsigned>(rt.uploads_ok.load()),
+        static_cast<unsigned>(rt.uploads_err.load()),
+        static_cast<unsigned>(rt.uart_rx_drops.load()),
+        static_cast<unsigned>(rt.recorder.write_errors()),
+        static_cast<int>(rt.max_temp_c.load()));
+}
+
+void print_bootlog(AmtisRuntime& rt, uint32_t& last_accounted_uptime_sec) noexcept {
+    sync_active_boot_slot(rt, static_cast<uint32_t>(millis() / 1000u),
+                          last_accounted_uptime_sec);
+    const BootHistoryRing& hist = rt.boot_history;
+    if (hist.count == 0u || hist.count > kBootHistoryDepth ||
+        hist.write_idx >= kBootHistoryDepth) {
+        Serial.println("BOOTLOG empty");
+        return;
+    }
+    const size_t total = static_cast<size_t>(hist.count);
+    const size_t oldest =
+        (total < kBootHistoryDepth) ? 0u : static_cast<size_t>(hist.write_idx);
+    Serial.printf("BOOTLOG count=%u tot_up=%us short=%u\n",
+                  static_cast<unsigned>(total),
+                  static_cast<unsigned>(rt.diag_state.total_uptime_sec),
+                  static_cast<unsigned>(rt.diag_state.short_boot_count));
+    for (size_t k = 0u; k < total; ++k) {
+        const size_t idx = (oldest + k) % kBootHistoryDepth;
+        const BootSessionEntry& e = hist.entries[idx];
+        Serial.printf(
+            "#%u rst=%s up=%us utc=%u peak=%s last=%s sats=%u bytes=%u maxT=%dC rssi=%d fl=0x%02x\n",
+            static_cast<unsigned>(e.boot_id),
+            DiagnosticsEngine::reset_reason_short(e.reset_reason),
+            static_cast<unsigned>(e.uptime_sec),
+            static_cast<unsigned>(e.first_utc_s),
+            fsm_state_to_str(static_cast<FsmState>(e.peak_state)),
+            fsm_state_to_str(static_cast<FsmState>(e.last_state)),
+            static_cast<unsigned>(e.max_sats),
+            static_cast<unsigned>(e.ride_bytes),
+            static_cast<int>(e.max_temp_c),
+            static_cast<int>(e.last_wifi_rssi),
+            static_cast<unsigned>(e.flags));
+    }
+}
+
+void purge_synced(AmtisRuntime& rt) noexcept {
+    if (rt.storage_mutex == nullptr ||
+        xSemaphoreTake(rt.storage_mutex, pdMS_TO_TICKS(500)) != pdTRUE) {
+        Serial.println("PURGE_SYNCED busy");
+        return;
+    }
+    size_t removed = 0u;
+    for (size_t pass = 0u; pass < 8u; ++pass) {
+        PurgeSyncedCollector collector;
+        (void)rt.storage.list_dir("/", collector);
+        if (collector.count == 0u) {
+            break;
+        }
+        bool any_removed = false;
+        for (size_t i = 0u; i < collector.count; ++i) {
+            if (rt.storage.remove(collector.paths[i])) {
+                ++removed;
+                any_removed = true;
+            }
+        }
+        if (!any_removed) {
+            break;
+        }
+    }
+    const unsigned free_kb = static_cast<unsigned>(rt.storage.free_bytes() / 1024ull);
+    (void)xSemaphoreGive(rt.storage_mutex);
+    Serial.printf("PURGE_SYNCED removed=%u free=%uKB\n",
+                  static_cast<unsigned>(removed), free_kb);
 }
 
 void list_dir(AmtisRuntime& rt) noexcept {
@@ -380,7 +557,8 @@ void list_dir(AmtisRuntime& rt) noexcept {
     (void)xSemaphoreGive(rt.storage_mutex);
 }
 
-void process_line(AmtisRuntime& rt, char* line) noexcept {
+void process_line(AmtisRuntime& rt, char* line,
+                  uint32_t& last_accounted_uptime_sec) noexcept {
     char* tok[kMaxTokens] = {};
     const size_t n = tokenize(line, tok, kMaxTokens);
     if (n == 0u) {
@@ -389,7 +567,11 @@ void process_line(AmtisRuntime& rt, char* line) noexcept {
     if (std::strcmp(tok[0], "STATUS") == 0) {
         print_status(rt);
     } else if (std::strcmp(tok[0], "DIAG") == 0) {
-        print_diag(rt);
+        print_diag(rt, last_accounted_uptime_sec);
+    } else if (std::strcmp(tok[0], "BOOTLOG") == 0) {
+        print_bootlog(rt, last_accounted_uptime_sec);
+    } else if (std::strcmp(tok[0], "PURGE_SYNCED") == 0) {
+        purge_synced(rt);
     } else if (std::strcmp(tok[0], "LS") == 0) {
         list_dir(rt);
     } else if (std::strcmp(tok[0], "LED") == 0 && n >= 2u) {
@@ -439,11 +621,11 @@ void process_line(AmtisRuntime& rt, char* line) noexcept {
         rt.fsm.request_force_sync();
         Serial.println("FORCE_SYNC requested");
     } else {
-        Serial.println("CMDS: STATUS DIAG LS LED TEST_LED SET_WIFI SET_SERVER SET_PSK SET_HOME SET_RATE FORCE_SYNC");
+        Serial.println("CMDS: STATUS DIAG BOOTLOG PURGE_SYNCED LS LED TEST_LED SET_WIFI SET_SERVER SET_PSK SET_HOME SET_RATE FORCE_SYNC");
     }
 }
 
-void poll_cli(AmtisRuntime& rt) noexcept {
+void poll_cli(AmtisRuntime& rt, uint32_t& last_accounted_uptime_sec) noexcept {
     while (Serial.available() > 0) {
         const int c = Serial.read();
         if (c < 0) {
@@ -454,7 +636,7 @@ void poll_cli(AmtisRuntime& rt) noexcept {
                 Serial.println("ERR line too long");
             } else if (g_line_len > 0u) {
                 g_line[g_line_len] = '\0';
-                process_line(rt, g_line);
+                process_line(rt, g_line, last_accounted_uptime_sec);
             }
             g_line_len = 0u;
             g_line_overflow = false;
@@ -485,11 +667,14 @@ void task_diag_led_entry(void* arg) noexcept {
     uint32_t last_temp_ms = 0u;
     uint32_t last_crumb_ms = 0u;
     uint32_t last_nvs_ms = 0u;
+    uint32_t last_accounted_uptime_sec = 0u;
     bool first = true;
+    bool prev_synced_ok = false;
     FsmState last_state = FsmState::FAULT;
 
     for (;;) {
         const uint32_t now = static_cast<uint32_t>(millis());
+        const uint32_t up_sec = now / 1000u;
 
         if (first || (now - last_temp_ms) >= kTempIntervalMs) {
             sample_temperature(rt, sensor_ready);
@@ -500,18 +685,29 @@ void task_diag_led_entry(void* arg) noexcept {
             record_breadcrumb(rt);
             last_crumb_ms = now;
         }
-        if (first || (now - last_nvs_ms) >= kNvsIntervalMs) {
-            save_nvs(rt);
+
+        const FsmState st = rt.fsm.state();
+        bool milestone = false;
+        if (st != last_state) {
+            rt.led.set_state(fsm_to_led(st));
+            if (!first && (st == FsmState::RIDING_LOG || st == FsmState::IDLE_SYNCED ||
+                           st == FsmState::FAULT)) {
+                milestone = true;
+            }
+            last_state = st;
+        }
+        const bool cur_synced_ok = rt.synced_ok.load(std::memory_order_relaxed);
+        if (cur_synced_ok && !prev_synced_ok) {
+            prev_synced_ok = true;
+            milestone = true;
+        }
+        if (first || milestone || (now - last_nvs_ms) >= kNvsIntervalMs) {
+            save_nvs(rt, up_sec, last_accounted_uptime_sec);
             last_nvs_ms = now;
         }
 
-        const FsmState st = rt.fsm.state();
-        if (st != last_state) {
-            rt.led.set_state(fsm_to_led(st));
-            last_state = st;
-        }
         rt.led.tick();
-        poll_cli(rt);
+        poll_cli(rt, last_accounted_uptime_sec);
         first = false;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
